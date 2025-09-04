@@ -1,0 +1,127 @@
+from flask import Flask, request, jsonify
+import mysql.connector
+from datetime import datetime, timedelta
+
+app = Flask(__name__)
+
+def get_db():
+	return mysql.connector.connect(
+	host = "localhost",
+	user = "esp32",
+	password = "Canecoesp",
+	database="porta"
+	)
+
+
+@app.route("/usuarios", methods=["GET"])
+def listar_usuarios():
+	db = get_db()
+	cursor = db.cursor(dictionary = True)
+	cursor.execute("SELECT * FROM usuarios")
+	usuarios = cursor.fetchall()
+	cursor.close()
+	db.close()
+	return jsonify(usuarios)
+
+
+@app.route("/usuarios/<rfid>", methods= ["GET"])
+def buscar_usuario(rfid):
+	db = get_db()
+	cursor = db.cursor(dictionary = True)
+	cursor.execute("SELECT * FROM usuarios WHERE rfid=%s", (rfid,))
+	user = cursor.fetchone()
+	cursor.close()
+	db.close()
+	if user:
+		return jsonify(user)
+	else:
+		return jsonify({"erro":"Usuario nao encontrado"}), 404
+
+
+@app.route("/usuarios", methods=["POST"])
+def adicionar():
+	data = request.json
+	db = get_db()
+	cursor = db.cursor()
+	try:
+		cursor.execute("INSERT INTO usuarios (rfid, nome, RA, autorizado) VALUES (%s, %s, %s, %s)"
+				"ON DUPLICATE KEY UPDATE nome=VALUES(nome), RA=VALUES(RA), autorizado=VALUES(autorizado)"
+				,(data["rfid"], data["nome"], data["RA"], data["autorizado"]))
+		db.commit()
+		cursor.close()
+		db.close()
+		return jsonify({"status" : "ok"})
+	except Exception as e:
+		cursor.close()
+		db.close()
+		return jsonify({"erro": str(e)}), 400
+
+
+@app.route("/usuarios/<rfid>", methods=["DELETE"])
+def remove_usuario(rfid):
+	db = get_db()
+	cursor = db.cursor(dictionary = True)
+	cursor.execute("DELETE FROM usuarios WHERE rfid=%s", (rfid,))
+	db.commit()
+	cursor.close()
+	db.close()
+	return jsonify({"status": "ok"})
+
+@app.route("/marcar", methods=["POST"])
+def marcar_horario():
+	data = request.json
+	rfid = data["rfid"]
+	dia = data["dia"]
+	horario = data["horario"]
+
+	db = get_db()
+	cursor = db.cursor(dictionary= True)
+
+	cursor.execute("SELECT * FROM horarios WHERE dia = %s AND rfid_usuario = %s",(dia, rfid))
+	if cursor.fetchone():
+		return jsonify({"message": "Voce marcou um horario nesse dia"}), 400
+
+	cursor.execute("SELECT * FROM horarios WHERE dia = %s AND hora_inicio = %s",(dia, horario))
+	if cursor.fetchone():
+		return jsonify({"message": "Alguem marcou um horario nesse dia"}), 399
+
+	cursor.execute("INSERT INTO horarios (rfid_usuario, dia, hora_inicio) VALUES (%s, %s, %s)", (rfid, dia, horario))
+	db.commit()
+	cursor.close()
+	db.close()
+	return jsonify({"status": "ok"})
+
+
+@app.route("/acesso/<rfid>", methods=["GET"])
+def entrar(rfid):
+	agora = datetime.now()
+	dia = agora.strftime("%Y-%m-%d")
+	horario = agora.strftime("%H")
+
+	db = get_db()
+	cursor = db.cursor(dictionary= True)
+	cursor.execute("SELECT rfid_usuario FROM horarios WHERE dia = %s AND HOUR(hora_inicio) = %s", (dia,horario))
+	resultado = cursor.fetchone()
+
+	if resultado and resultado["rfid_usuario"] != rfid:
+		cursor.close()
+		db.close()
+		return jsonify({"Erro": "Outro usuario marcou nesse horario"}), 403
+
+	cursor.execute("SELECT nome FROM usuarios WHERE rfid = %s",(rfid,))
+	nome = cursor.fetchone()
+
+	if not nome:
+		cursor.close()
+		db.close()
+		return jsonify({"Erro": "Usuario nao cadastrado"}), 404
+
+	cursor.execute("INSERT INTO historico (rfid_usuario, nome, hora_entrada) VALUES (%s, %s, %s)", (rfid, nome["nome"], agora))
+	db.commit()
+	cursor.close()
+	db.close()
+	return jsonify({"message": "Abrir porta"})
+
+
+app.run(host="0.0.0.0", port=4999)
+
